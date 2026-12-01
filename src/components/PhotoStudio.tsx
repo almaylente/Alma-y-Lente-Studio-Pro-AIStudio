@@ -31,8 +31,19 @@ import {
   STUDIO_ASSETS,
 } from '../types/studio';
 import {PHOTO_PRESETS, renderPhotoAdjustments} from '../utils/photoEngine';
+import {
+  checkGeminiHealth,
+  GeminiHealthStatus,
+  PhotoAnalyzeResponse,
+  PhotoEnhanceResponse,
+  PhotoRetouchResponse,
+  requestAutoEnhance,
+  requestImageAnalysis,
+  requestSmartRetouch,
+} from '../utils/aiClient';
 
 type PhotoTab =
+  | 'ia'
   | 'revelado'
   | 'retoque'
   | 'frecuencias'
@@ -94,11 +105,21 @@ export const PhotoStudio: React.FC = () => {
     setCopiedAdjustments,
     addToLibrary,
     removeFromLibrary,
+    language,
     t,
     notify,
   } = useStudio();
 
   const [tab, setTab] = useState<PhotoTab>('revelado');
+  const [aiHealth, setAiHealth] = useState<GeminiHealthStatus | null>(null);
+  const [aiChecking, setAiChecking] = useState(true);
+  const [aiBusy, setAiBusy] = useState<'enhance' | 'analyze' | 'retouch' | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [enhanceStyle, setEnhanceStyle] = useState<'natural' | 'editorial' | 'vivid' | 'cinematic'>('natural');
+  const [retouchIntensity, setRetouchIntensity] = useState<'subtle' | 'natural' | 'studio'>('natural');
+  const [enhanceResult, setEnhanceResult] = useState<PhotoEnhanceResponse | null>(null);
+  const [analysisResult, setAnalysisResult] = useState<PhotoAnalyzeResponse | null>(null);
+  const [retouchResult, setRetouchResult] = useState<PhotoRetouchResponse | null>(null);
   const [adj, setAdj] = useState<PhotoAdjustments>(DEFAULT_PHOTO_ADJUSTMENTS);
   const [history, setHistory] = useState<PhotoAdjustments[]>([DEFAULT_PHOTO_ADJUSTMENTS]);
   const [histIdx, setHistIdx] = useState(0);
@@ -136,10 +157,23 @@ export const PhotoStudio: React.FC = () => {
   const layerInputRef = useRef<HTMLInputElement>(null);
   const isDrawingRef = useRef(false);
 
+  useEffect(() => {
+    let active = true;
+    checkGeminiHealth().then((status) => {
+      if (!active) return;
+      setAiHealth(status);
+      setAiChecking(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Sync deep navigation hints from Dashboard / Search
   useEffect(() => {
     if (!photoToolHint) return;
     const map: Record<string, PhotoTab> = {
+      ia: 'ia',
       revelado: 'revelado',
       retoque: 'retoque',
       frecuencias: 'frecuencias',
@@ -502,8 +536,66 @@ export const PhotoStudio: React.FC = () => {
     notify(t(`Exportado en ${exportFormat.toUpperCase()} (${out.width}×${out.height}px)`, `Exported ${exportFormat.toUpperCase()}`));
   };
 
+  const handleGeminiAutoEnhance = async () => {
+    if (!baseCanvasRef.current || !aiHealth?.available || aiBusy) return;
+    setAiBusy('enhance');
+    setAiError(null);
+    try {
+      const res = await requestAutoEnhance(baseCanvasRef.current, language, enhanceStyle);
+      updateAdj(res.adjustments, true);
+      setEnhanceResult(res);
+      notify(t('Mejora automática aplicada con Gemini', 'Gemini auto enhancement applied'));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t('No se pudo conectar con Gemini', 'Could not reach Gemini');
+      setAiError(msg);
+      notify(msg);
+    } finally {
+      setAiBusy(null);
+    }
+  };
+
+  const handleGeminiAnalyze = async () => {
+    if (!baseCanvasRef.current || !aiHealth?.available || aiBusy) return;
+    setAiBusy('analyze');
+    setAiError(null);
+    try {
+      const res = await requestImageAnalysis(baseCanvasRef.current, language);
+      setAnalysisResult(res);
+      notify(t('Análisis de imagen completado', 'Image analysis completed'));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t('No se pudo analizar la imagen', 'Could not analyze image');
+      setAiError(msg);
+      notify(msg);
+    } finally {
+      setAiBusy(null);
+    }
+  };
+
+  const handleGeminiRetouch = async () => {
+    if (!baseCanvasRef.current || !aiHealth?.available || aiBusy) return;
+    setAiBusy('retouch');
+    setAiError(null);
+    try {
+      const res = await requestSmartRetouch(baseCanvasRef.current, language, retouchIntensity);
+      updateAdj(res.retouchAdjustments, true);
+      setRetouchResult(res);
+      notify(
+        res.portraitDetected
+          ? t('Retoque inteligente de retrato aplicado', 'Smart portrait retouch applied')
+          : t('Optimización inteligente aplicada', 'Smart image polish applied')
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t('No se pudo ejecutar el retoque inteligente', 'Could not run smart retouch');
+      setAiError(msg);
+      notify(msg);
+    } finally {
+      setAiBusy(null);
+    }
+  };
+
   const moduleTabs: Array<{id: PhotoTab; label: string; icon: React.ComponentType<{className?: string}>}> = [
     {id: 'revelado', label: t('Revelado', 'Develop'), icon: Sliders},
+    {id: 'ia', label: t('IA Gemini', 'Gemini AI'), icon: Wand2},
     {id: 'retoque', label: t('Piel IA', 'Skin AI'), icon: Sparkles},
     {id: 'frecuencias', label: t('Frecuencias', 'Freq. Sep.'), icon: Layers},
     {id: 'maquillaje', label: t('Maquillaje', 'Makeup'), icon: Palette},
@@ -812,9 +904,187 @@ export const PhotoStudio: React.FC = () => {
           </div>
 
           {/* Active Module Panel */}
+          {tab === 'ia' && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold">{t('Estudio IA en Servidor (Gemini)', 'Server-Side Gemini AI Studio')}</h3>
+                {aiHealth?.available && (
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
+                    {aiHealth.model}
+                  </span>
+                )}
+              </div>
+
+              {aiChecking ? (
+                <p className="text-xs" style={{color: 'var(--studio-text-muted)'}}>
+                  {t('Verificando disponibilidad del servicio de IA en el servidor...', 'Checking server AI availability...')}
+                </p>
+              ) : !aiHealth?.available ? (
+                <div className="p-3 rounded-xl border text-xs space-y-1.5" style={{borderColor: 'var(--studio-border)', backgroundColor: 'var(--studio-elevated)'}}>
+                  <div className="font-semibold">
+                    {t('Servicio Gemini no disponible en este servidor', 'Gemini service is currently unavailable on this server')}
+                  </div>
+                  <p style={{color: 'var(--studio-text-muted)'}}>
+                    {t(
+                      'Todas las herramientas manuales y motores locales de revelado, piel, separación de frecuencias y exportación siguen operando al 100%.',
+                      'All local manual develop, skin, frequency separation, and export tools remain 100% active.'
+                    )}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {aiError && (
+                    <div className="p-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs text-rose-200">
+                      {aiError}
+                    </div>
+                  )}
+
+                  {/* 1. Auto Enhance */}
+                  <div className="p-3 rounded-xl border space-y-2" style={{borderColor: 'var(--studio-border)', backgroundColor: 'var(--studio-elevated)'}}>
+                    <div className="text-xs font-bold">{t('Mejora Automática de Fotografía', 'Automatic Photo Enhancement')}</div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {([
+                        ['natural', t('Natural', 'Natural')],
+                        ['editorial', t('Editorial', 'Editorial')],
+                        ['vivid', t('Vibrante', 'Vivid')],
+                        ['cinematic', t('Cine', 'Cinema')],
+                      ] as const).map(([id, lbl]) => (
+                        <button
+                          key={id}
+                          onClick={() => setEnhanceStyle(id)}
+                          className="py-1.5 px-1.5 rounded-lg border text-[11px] font-medium cursor-pointer"
+                          style={{
+                            backgroundColor: enhanceStyle === id ? 'var(--studio-accent)' : 'transparent',
+                            borderColor: 'var(--studio-border)',
+                          }}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      onClick={handleGeminiAutoEnhance}
+                      disabled={aiBusy !== null}
+                      className="w-full py-2 px-3 rounded-xl text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
+                      style={{background: 'linear-gradient(90deg, var(--studio-accent), var(--studio-accent-2))'}}
+                    >
+                      {aiBusy === 'enhance'
+                        ? t('Optimizando luz y color...', 'Optimizing light and color...')
+                        : t('Aplicar Mejora Automática', 'Apply Auto Enhance')}
+                    </button>
+                    {enhanceResult?.summary && (
+                      <p className="text-[11px]" style={{color: 'var(--studio-text-muted)'}}>
+                        {enhanceResult.summary}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* 2. Image Analysis */}
+                  <div className="p-3 rounded-xl border space-y-2" style={{borderColor: 'var(--studio-border)', backgroundColor: 'var(--studio-elevated)'}}>
+                    <div className="text-xs font-bold">{t('Análisis Técnico de Imagen', 'Technical Image Analysis')}</div>
+                    <button
+                      onClick={handleGeminiAnalyze}
+                      disabled={aiBusy !== null}
+                      className="w-full py-2 px-3 rounded-xl border text-xs font-semibold disabled:opacity-50 cursor-pointer hover:bg-white/10"
+                      style={{borderColor: 'var(--studio-border)'}}
+                    >
+                      {aiBusy === 'analyze'
+                        ? t('Analizando fotografía...', 'Analyzing photograph...')
+                        : t('Analizar Imagen con Gemini', 'Analyze Image with Gemini')}
+                    </button>
+                    {analysisResult && (
+                      <div className="space-y-1.5 text-[11px] pt-1">
+                        <div className="font-semibold text-sky-300">{analysisResult.sceneType}</div>
+                        <div className="flex gap-3 font-mono-num">
+                          <span>{t('Exposición', 'Exposure')}: {analysisResult.exposureScore}/10</span>
+                          <span>{t('Nitidez', 'Sharpness')}: {analysisResult.sharpnessScore}/10</span>
+                        </div>
+                        <p style={{color: 'var(--studio-text-muted)'}}>{analysisResult.lighting}</p>
+                        <p style={{color: 'var(--studio-text-muted)'}}>{analysisResult.colorBalance}</p>
+                        {analysisResult.recommendations.length > 0 && (
+                          <ul className="list-disc pl-4 space-y-0.5" style={{color: 'var(--studio-text-muted)'}}>
+                            {analysisResult.recommendations.map((rec, idx) => (
+                              <li key={idx}>{rec}</li>
+                            ))}
+                          </ul>
+                        )}
+                        <button
+                          onClick={() => {
+                            updateAdj(analysisResult.suggestedAdjustments, true);
+                            notify(t('Ajustes sugeridos aplicados', 'Suggested adjustments applied'));
+                          }}
+                          className="w-full mt-1 py-1.5 px-2.5 rounded-lg border text-[11px] font-semibold cursor-pointer hover:bg-white/10"
+                          style={{borderColor: 'var(--studio-accent)'}}
+                        >
+                          {t('Aplicar Ajustes Sugeridos', 'Apply Suggested Adjustments')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 3. Smart Retouch */}
+                  <div className="p-3 rounded-xl border space-y-2" style={{borderColor: 'var(--studio-border)', backgroundColor: 'var(--studio-elevated)'}}>
+                    <div className="text-xs font-bold">{t('Retoque Inteligente y Textura', 'Smart Retouch & Texture')}</div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {([
+                        ['subtle', t('Sutil', 'Subtle')],
+                        ['natural', t('Natural', 'Natural')],
+                        ['studio', t('Estudio', 'Studio')],
+                      ] as const).map(([id, lbl]) => (
+                        <button
+                          key={id}
+                          onClick={() => setRetouchIntensity(id)}
+                          className="py-1.5 px-2 rounded-lg border text-[11px] font-medium cursor-pointer"
+                          style={{
+                            backgroundColor: retouchIntensity === id ? 'var(--studio-accent)' : 'transparent',
+                            borderColor: 'var(--studio-border)',
+                          }}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      onClick={handleGeminiRetouch}
+                      disabled={aiBusy !== null}
+                      className="w-full py-2 px-3 rounded-xl border text-xs font-semibold disabled:opacity-50 cursor-pointer hover:bg-white/10"
+                      style={{borderColor: 'var(--studio-accent-2)'}}
+                    >
+                      {aiBusy === 'retouch'
+                        ? t('Evaluando rostro y textura...', 'Evaluating skin and texture...')
+                        : t('Ejecutar Retoque Inteligente', 'Run Smart Retouch')}
+                    </button>
+                    {retouchResult && (
+                      <div className="space-y-1 text-[11px]">
+                        <div className="font-semibold">
+                          {retouchResult.portraitDetected
+                            ? t('Retrato detectado · Separación de frecuencias calibrada', 'Portrait detected · Frequency separation calibrated')
+                            : t('Sin rostro principal · Limpieza tonal y ruido aplicada', 'No primary face · Tonal & noise polish applied')}
+                        </div>
+                        <p style={{color: 'var(--studio-text-muted)'}}>{retouchResult.assessment}</p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {tab === 'revelado' && (
             <div className="space-y-3">
-              <h3 className="text-sm font-bold">{t('Revelado Profesional', 'Pro Develop')}</h3>
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold">{t('Revelado Profesional', 'Pro Develop')}</h3>
+                {aiHealth?.available && (
+                  <button
+                    onClick={handleGeminiAutoEnhance}
+                    disabled={aiBusy !== null}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-white disabled:opacity-50 cursor-pointer"
+                    style={{background: 'linear-gradient(90deg, var(--studio-accent), var(--studio-accent-2))'}}
+                  >
+                    {aiBusy === 'enhance' ? t('Procesando...', 'Working...') : t('Auto Gemini', 'Gemini Auto')}
+                  </button>
+                )}
+              </div>
               <SliderRow label={t('Exposición', 'Exposure')} value={adj.exposure} onChange={(v) => updateAdj({exposure: v})} />
               <SliderRow label={t('Brillo', 'Brightness')} value={adj.brightness} onChange={(v) => updateAdj({brightness: v})} />
               <SliderRow label={t('Contraste', 'Contrast')} value={adj.contrast} onChange={(v) => updateAdj({contrast: v})} />
@@ -836,7 +1106,19 @@ export const PhotoStudio: React.FC = () => {
 
           {tab === 'retoque' && (
             <div className="space-y-3">
-              <h3 className="text-sm font-bold">{t('Retoque Facial Natural', 'Natural Face Retouch')}</h3>
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold">{t('Retoque Facial Natural', 'Natural Face Retouch')}</h3>
+                {aiHealth?.available && (
+                  <button
+                    onClick={handleGeminiRetouch}
+                    disabled={aiBusy !== null}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-white disabled:opacity-50 cursor-pointer"
+                    style={{backgroundColor: 'var(--studio-accent)'}}
+                  >
+                    {aiBusy === 'retouch' ? t('Calibrando...', 'Tuning...') : t('Retoque Gemini', 'Gemini Retouch')}
+                  </button>
+                )}
+              </div>
               <SliderRow label={t('Suavizado de Piel', 'Skin Smoothing')} min={0} max={100} value={adj.skinSmooth} onChange={(v) => updateAdj({skinSmooth: v})} />
               <SliderRow label={t('Luminosidad Facial', 'Face Glow')} min={0} max={100} value={adj.skinGlow} onChange={(v) => updateAdj({skinGlow: v})} />
               <div className="pt-2 border-t space-y-2" style={{borderColor: 'var(--studio-border)'}}>

@@ -56,6 +56,7 @@ import {
   getAllKVProjects,
   saveKVProject,
 } from '../utils/storage';
+import {checkGeminiHealth, requestSubtitleTranslation} from '../utils/aiClient';
 
 type VideoInspectorTab =
   | 'medios'
@@ -223,6 +224,8 @@ export const VideoStudio: React.FC = () => {
   const [isRecordingMic, setIsRecordingMic] = useState(false);
   const [ttsInput, setTtsInput] = useState('Bienvenidos a Alma y Lente Studio Pro, donde cada historia cobra vida.');
   const [subTargetLang, setSubTargetLang] = useState<'en' | 'es' | 'fr' | 'pt'>('en');
+  const [geminiAvailable, setGeminiAvailable] = useState(false);
+  const [translatingSub, setTranslatingSub] = useState(false);
   const [savedColorPresets, setSavedColorPresets] = useState<Array<{name: string; color: VideoClip['color']}>>([]);
   const [copiedClip, setCopiedClip] = useState<VideoClip | null>(null);
 
@@ -263,6 +266,7 @@ export const VideoStudio: React.FC = () => {
 
   useEffect(() => {
     loadSavedProjects();
+    checkGeminiHealth().then((status) => setGeminiAvailable(status.available));
   }, [loadSavedProjects]);
 
   // Auto-save active project locally
@@ -2024,7 +2028,7 @@ export const VideoStudio: React.FC = () => {
                   <input type="range" min={0} max={100} value={selectedClip.portrait.faceBrighten} onChange={(e) => updateSelectedClip({portrait: {...selectedClip.portrait, faceBrighten: Number(e.target.value)}})} className="w-full studio-slider" />
                 </div>
 
-                <div className="font-bold pt-1">{t('Herramientas Inteligentes Offline', 'Offline Smart Tools')}</div>
+                <div className="font-bold pt-1">{t('Asistentes Automáticos Locales', 'Local Quick Assistants')}</div>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     onClick={() => updateSelectedClip({autoBgRemove: !selectedClip.autoBgRemove})}
@@ -2238,15 +2242,36 @@ export const VideoStudio: React.FC = () => {
                         <option value="pt">Traducir a PT</option>
                       </select>
                       <button
-                        onClick={() =>
-                          updateSelectedClip({
-                            textContent: translateSubtitleText(selectedClip.textContent || '', subTargetLang),
-                          })
-                        }
-                        className="flex-1 py-1.5 rounded-lg border font-semibold cursor-pointer"
+                        onClick={async () => {
+                          const raw = (selectedClip.textContent || '').trim();
+                          if (!raw) return;
+                          if (geminiAvailable) {
+                            setTranslatingSub(true);
+                            try {
+                              const res = await requestSubtitleTranslation(raw, subTargetLang);
+                              updateSelectedClip({textContent: res.translatedText});
+                              notify(t('Subtítulo traducido con Gemini', 'Subtitle translated with Gemini'));
+                            } catch (err) {
+                              notify(err instanceof Error ? err.message : t('Error al traducir', 'Translation failed'));
+                            } finally {
+                              setTranslatingSub(false);
+                            }
+                          } else {
+                            updateSelectedClip({
+                              textContent: translateSubtitleText(raw, subTargetLang),
+                            });
+                            notify(t('Glosario local aplicado (IA de servidor no configurada)', 'Local glossary applied (server AI unconfigured)'));
+                          }
+                        }}
+                        disabled={translatingSub}
+                        className="flex-1 py-1.5 rounded-lg border font-semibold disabled:opacity-50 cursor-pointer"
                         style={{borderColor: 'var(--studio-border)'}}
                       >
-                        {t('Traducir Subtítulo', 'Translate Subtitle')}
+                        {translatingSub
+                          ? t('Traduciendo...', 'Translating...')
+                          : geminiAvailable
+                            ? t('Traducir con Gemini', 'Translate with Gemini')
+                            : t('Glosario Offline', 'Offline Glossary')}
                       </button>
                     </div>
                   </div>

@@ -1,0 +1,6 @@
+{
+  "name": "Alma y Lente Studio Pro",
+  "description": "Estudio creativo profesional de fotografía con IA, edición de video multipista 4K, dibujo e ilustración y collages. 100% gratis, sin marcas de agua y funcional con o sin conexión.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
